@@ -72,43 +72,48 @@ final class NotchHider: NSObject, NSApplicationDelegate {
 
     func stopShim() { shimApps.forEach { $0.terminate() } }
 
-    var armed = true            // must move away from the top before triggering again
+    var armed = true            // must leave the notch strip before triggering again
     var shimStartedAt = Date.distantPast
 
+    // The built-in (notched) display. Looked up by display ID so it still works while
+    // the screen is scaled down by the compatibility mode.
+    var builtInScreen: NSScreen? {
+        NSScreen.screens.first {
+            let id = ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            return CGDisplayIsBuiltin(id) != 0
+        }
+    }
+
     func tick() {
-        guard behavior == .hover else { return }
+        guard behavior == .hover, let s = builtInScreen else { return }
         let p = NSEvent.mouseLocation
-        let notched = NSScreen.screens.filter { $0.safeAreaInsets.top > 0 }
         if !shimRunning {
-            // Full-screen mode.
-            // Inclusive bounds: a cursor pinned to the top edge has y == frame.maxY,
-            // which NSRect.contains() treats as outside.
-            func over(_ s: NSScreen) -> Bool {
-                p.x >= s.frame.minX && p.x <= s.frame.maxX && p.y >= s.frame.minY && p.y <= s.frame.maxY + 1
-            }
-            let atTop = notched.contains { over($0) && p.y >= $0.frame.maxY - 4 }
-            let farFromTop = !notched.contains { over($0) && p.y >= $0.frame.maxY - 100 }
-            if farFromTop { armed = true }
-            if atTop && armed {
+            // Full-size screen. Trigger only while the cursor is in the top strip AND
+            // horizontally over the notch (the middle of the menu bar).
+            let inset = s.safeAreaInsets.top
+            guard inset > 0 else { return }
+            let notchMinX = s.frame.minX + (s.auxiliaryTopLeftArea?.width ?? s.frame.width / 2 - 100) - 20
+            let notchMaxX = s.frame.maxX - (s.auxiliaryTopRightArea?.width ?? s.frame.width / 2 - 100) + 20
+            let inStrip = p.y >= s.frame.maxY - inset && p.y <= s.frame.maxY + 1
+            let overNotch = p.x >= notchMinX && p.x <= notchMaxX
+            if !(inStrip) { armed = true }
+            if inStrip && overNotch && armed {
                 if dwellStart == nil { dwellStart = Date() }
-                if Date().timeIntervalSince(dwellStart!) > 0.25 {
+                if Date().timeIntervalSince(dwellStart!) > 0.2 {
                     startShim(); shimStartedAt = Date(); dwellStart = nil; leaveStart = nil
                 }
             } else { dwellStart = nil }
         } else {
-            // Notch-safe mode. The screen is smaller now, so the cursor can sit in the black
-            // border outside every screen frame; count that as "still near the top".
-            guard Date().timeIntervalSince(shimStartedAt) > 1.5 else { return }
-            func over(_ s: NSScreen) -> Bool {
-                p.x >= s.frame.minX && p.x <= s.frame.maxX && p.y >= s.frame.minY && p.y <= s.frame.maxY + 1
-            }
-            let insideSomeScreen = NSScreen.screens.contains { over($0) }
-            let nearTop = !insideSomeScreen ||
-                NSScreen.screens.contains { over($0) && p.y >= $0.frame.maxY - 80 }
-            if nearTop { leaveStart = nil }
+            // Scaled-down screen: the menu bar is now at the top of the smaller frame, and the
+            // cursor can also be in the black border above it. Stay on while the cursor is in
+            // the menu bar band (or above it); drop back once it leaves the menu bar entirely.
+            guard Date().timeIntervalSince(shimStartedAt) > 1.0 else { return }
+            let bar = NSStatusBar.system.thickness + 2
+            let inMenuBar = p.y >= s.frame.maxY - bar
+            if inMenuBar { leaveStart = nil }
             else {
                 if leaveStart == nil { leaveStart = Date() }
-                if Date().timeIntervalSince(leaveStart!) > 0.6 { stopShim(); leaveStart = nil; armed = false }
+                if Date().timeIntervalSince(leaveStart!) > 0.25 { stopShim(); leaveStart = nil; armed = false }
             }
         }
     }
